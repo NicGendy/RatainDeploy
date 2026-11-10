@@ -146,7 +146,6 @@ python-dateutil==3.0.0 ; python_full_version < '3.11'
     # via pandas
 python-dateutil==4.0.0 ; python_full_version >= '3.11'
     # via pandas
-python-multipart==0.0.32
     # via
     #   rataindeploy (pyproject.toml)
 pytz==2026.6
