@@ -1,10 +1,9 @@
 ---
 title: Ratain Deploy
-emoji: 🚧
+emoji: 🛣️
 colorFrom: blue
 colorTo: green
-sdk: gradio
-sdk_version: 5.4.0
+sdk: static
 app_file: app.py
 pinned: false
 ---
