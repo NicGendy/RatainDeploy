@@ -1,6 +1,7 @@
 from typing import Dict, List
 from pydantic import BaseModel, Field
 
+# WAJIB identik dengan urutan kelas RDDES_v4 pada notebook pelatihan (Sel 1 & Sel 2)
 COMPOSITE_CLASSES: List[str] = [
     "Alligator_Cracking_Ringan", "Alligator_Cracking_Sedang", "Alligator_Cracking_Berat",
     "Lateral_Cracking_Ringan", "Lateral_Cracking_Sedang", "Lateral_Cracking_Berat",
@@ -16,7 +17,7 @@ class BoundingBox(BaseModel):
     y1: float = Field(..., ge=0.0, description="Koordinat Y kiri-atas (piksel asli)")
     x2: float = Field(..., ge=0.0, description="Koordinat X kanan-bawah (piksel asli)")
     y2: float = Field(..., ge=0.0, description="Koordinat Y kanan-bawah (piksel asli)")
-    area_px: float = Field(..., ge=0.0, description="Luas bounding box (piksel persegi)")
+    area_px: float = Field(..., ge=0.0, description="Luas kotak deteksi (piksel persegi)")
 
 
 class DamageDetectionItem(BaseModel):

@@ -1,23 +1,35 @@
 [project]
 name = "rataindeploy"
 version = "1.0.0"
-description = "Backend API & Web Deployment untuk Deteksi Kerusakan Jalan Rata.In (YOLO11s ONNX)"
+description = "Backend API Deteksi Kerusakan Jalan Rata.In (YOLO11s ONNX Runtime)"
 readme = "README.md"
-authors = [
-    { name = "NicGendy", email = "nicholasgendy@gmail.com" }
-]
-requires-python = ">=3.10,<3.14"
+requires-python = ">=3.13"
 dependencies = [
-    "fastapi>=0.100.0",
-    "gradio>=5.16.0,<6.0.0",
-    "httpx==0.28.1",
-    "numpy>=1.24.0,<2.2.0",
-    "onnx==1.23.2",
-    "onnxruntime>=1.16.0,<1.20.0",
-    "opencv-python==5.0.0.93",
-    "pillow>=10.0.0,<11.0.0",
-    "pydantic>=2.0",
-    "python-multipart==0.0.32",
+    "fastapi==0.162.0",
     "uvicorn==0.54.0",
+    "python-multipart==0.0.32",
+    "pydantic==2.14.1",
+    "numpy==2.5.4",
+    "opencv-python==5.0.0.93",
+    "onnx==1.23.2",
+    "onnxruntime==1.31.0",
+    "pillow==12.3.0",
+    "httpx==0.28.1",
+]
+
+[Inferred]
+dev-dependencies = [
     "pytest>=8.3.0",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+filterwarnings = [
+    "ignore:The anyio.abc.BlockingPortal alias is deprecated:DeprecationWarning"
+]
+

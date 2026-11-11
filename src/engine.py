@@ -1,5 +1,6 @@
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import List, Tuple
+import gc
 import threading
 import time
 import cv2
@@ -20,45 +21,49 @@ EXPECTED_CHANNELS: int = 4 + NUM_CLASSES  # 16
 
 
 class RataInONNXEngine:
-    """Engine inferensi YOLO11s berbasis ONNX Runtime dengan pre-allocated buffer & thread safety."""
+    """Engine inferensi YOLO11s ONNX dengan alokasi memori statis & optimasi RAM rendah."""
 
     def __init__(self, onnx_path: Path, max_threads: int = 2) -> None:
-        assert onnx_path.is_file(), f"Berkas model ONNX tidak ditemukan: {onnx_path}"
-        assert max_threads >= 1, "Jumlah thread minimal 1"
+        assert onnx_path.is_file(), f"Model ONNX tidak ditemukan: {onnx_path}"
+        assert max_threads >= 1, "max_threads minimal 1"
 
         sess_opts = ort.SessionOptions()
         sess_opts.intra_op_num_threads = max_threads
         sess_opts.inter_op_num_threads = 1
         sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
-        available = ort.get_available_providers()
-        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
-        active_providers = [p for p in providers if p in available]
+        # Matikan CPU memory arena agar konsumsi RAM stabil di bawah 200 MB (aman untuk Render 512 MB)
+        sess_opts.enable_cpu_mem_arena = False
+        sess_opts.enable_mem_pattern = False
 
-        self.session = ort.InferenceSession(str(onnx_path), sess_options=sess_opts, providers=active_providers)
+        available = ort.get_available_providers()
+        providers = [p for p in ["CUDAExecutionProvider", "CPUExecutionProvider"] if p in available]
+
+        self.session = ort.InferenceSession(str(onnx_path), sess_options=sess_opts, providers=providers)
         self.input_name: str = self.session.get_inputs()[0].name
         self.output_name: str = self.session.get_outputs()[0].name
 
-        # Pra-alokasi buffer statis BCHW (1, 3, 640, 640) untuk mencegah fragmentasi memori
+        # Pre-alokasi buffer statis BCHW float32 [1, 3, 640, 640]
         self._input_buffer = np.zeros((1, 3, IMG_SIZE, IMG_SIZE), dtype=np.float32)
         self._lock = threading.Lock()
 
-        # Warmup run saat startup
+        # Warmup inferensi dan bersihkan memori inisialisasi
         self.session.run([self.output_name], {self.input_name: self._input_buffer})
+        gc.collect()
 
     @staticmethod
     def preprocess_letterbox(
         img_bgr: np.ndarray, out_buffer: np.ndarray
     ) -> Tuple[float, Tuple[float, float]]:
         """
-        Resize gambar menjaga rasio aspek (letterbox 640x640), konversi BGR->RGB,
-        HWC->BCHW, dan salin langsung ke buffer statis float32 [0.0, 1.0].
+        Validasi gambar BGR uint8 [0-255], letterbox resize 640x640,
+        konversi BGR->RGB, HWC->BCHW, dan normalisasi float32 [0.0-1.0].
         """
         assert img_bgr is not None and img_bgr.ndim == 3 and img_bgr.shape[2] == 3, (
-            "Input wajib berupa array gambar 3 kanal (BGR)"
+            "Input wajib gambar 3 kanal warna (BGR)"
         )
         orig_h, orig_w = img_bgr.shape[:2]
-        assert orig_h > 0 and orig_w > 0, "Dimensi resolusi gambar harus positif"
+        assert orig_h > 0 and orig_w > 0, "Resolusi gambar tidak valid"
 
         scale = min(IMG_SIZE / orig_h, IMG_SIZE / orig_w)
         new_w, new_h = int(round(orig_w * scale)), int(round(orig_h * scale))
@@ -74,15 +79,15 @@ class RataInONNXEngine:
         img_rgb = cv2.cvtColor(padded_bgr, cv2.COLOR_BGR2RGB)
         np.divide(np.transpose(img_rgb, (2, 0, 1)), 255.0, out=out_buffer[0], casting="unsafe")
 
-        assert not np.isnan(out_buffer).any(), "Terdeteksi nilai NaN pada tensor input!"
+        assert not np.isnan(out_buffer).any(), "NaN terdeteksi pada tensor input!"
         return scale, (pad_w, pad_h)
 
     def predict(
         self, img_bgr: np.ndarray, conf_thresh: float = 0.35, iou_thresh: float = 0.50
     ) -> Tuple[List[DamageDetectionItem], RoadPrioritySummary, float]:
-        """Menjalankan inferensi, Class-Agnostic NMS, clamping koordinat, dan skoring prioritas."""
-        assert 0.05 <= conf_thresh <= 0.95, "conf_thresh harus di antara 0.05 dan 0.95"
-        assert 0.05 <= iou_thresh <= 0.95, "iou_thresh harus di antara 0.05 dan 0.95"
+        """Eksekusi inferensi, Class-Agnostic NMS, clamping koordinat, dan skoring prioritas."""
+        assert 0.05 <= conf_thresh <= 0.95, "conf_thresh harus di rentang [0.05, 0.95]"
+        assert 0.05 <= iou_thresh <= 0.95, "iou_thresh harus di rentang [0.05, 0.95]"
 
         orig_h, orig_w = img_bgr.shape[:2]
 
@@ -93,9 +98,9 @@ class RataInONNXEngine:
             infer_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
         assert raw_out.shape == (1, EXPECTED_CHANNELS, NUM_ANCHORS), (
-            f"Pelanggaran kontrak output tensor! Ekspektasi (1, 16, 8400), diterima {raw_out.shape}"
+            f"Mismatch shape output ONNX! Ekspektasi (1, 16, 8400), didapat {raw_out.shape}"
         )
-        assert not np.isnan(raw_out).any(), "Output model mengandung NaN!"
+        assert not np.isnan(raw_out).any(), "Output tensor mengandung NaN!"
 
         preds = np.squeeze(raw_out, axis=0).T  # (8400, 16)
         boxes_xywh = preds[:, :4]
@@ -104,10 +109,10 @@ class RataInONNXEngine:
         class_ids = np.argmax(scores_matrix, axis=1)
         max_scores = np.max(scores_matrix, axis=1)
 
-        valid_mask = max_scores >= conf_thresh
-        boxes_xywh = boxes_xywh[valid_mask]
-        max_scores = max_scores[valid_mask]
-        class_ids = class_ids[valid_mask]
+        mask = max_scores >= conf_thresh
+        boxes_xywh = boxes_xywh[mask]
+        max_scores = max_scores[mask]
+        class_ids = class_ids[mask]
 
         detections: List[DamageDetectionItem] = []
         if len(boxes_xywh) > 0:
@@ -115,6 +120,7 @@ class RataInONNXEngine:
             y1 = boxes_xywh[:, 1] - (boxes_xywh[:, 3] / 2.0)
             nms_boxes = np.column_stack((x1, y1, boxes_xywh[:, 2], boxes_xywh[:, 3])).tolist()
 
+            # Class-Agnostic NMS mencegah 1 kerusakan memiliki 2 kotak keparahan berbeda
             indices = cv2.dnn.NMSBoxes(
                 bboxes=nms_boxes,
                 scores=max_scores.tolist(),
@@ -124,6 +130,7 @@ class RataInONNXEngine:
 
             for idx in np.array(indices).flatten():
                 bx, by, bw, bh = nms_boxes[idx]
+                # Transformasi kembali ke resolusi gambar asli + Clamping eksplisit
                 rx1 = float(np.clip((bx - pad_w) / scale, 0.0, float(orig_w)))
                 ry1 = float(np.clip((by - pad_h) / scale, 0.0, float(orig_h)))
                 rx2 = float(np.clip((bx + bw - pad_w) / scale, 0.0, float(orig_w)))
@@ -178,24 +185,3 @@ class RataInONNXEngine:
             priority_score=score,
             urgency_status=urgency,
         )
-
-    @staticmethod
-    def draw_annotations(img_bgr: np.ndarray, detections: List[DamageDetectionItem]) -> np.ndarray:
-        """Menggambar kotak prediksi berwarna berdasarkan tingkat keparahan untuk Web UI."""
-        canvas = img_bgr.copy()
-        color_map = {
-            "Ringan": (0, 215, 255),   # Kuning/Emas (BGR)
-            "Sedang": (0, 140, 255),   # Oranye (BGR)
-            "Berat": (0, 0, 255),      # Merah (BGR)
-        }
-        for det in detections:
-            color = color_map.get(det.severity_level, (0, 255, 0))
-            x1, y1 = int(det.bbox.x1), int(det.bbox.y1)
-            x2, y2 = int(det.bbox.x2), int(det.bbox.y2)
-            cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
-            label_txt = f"{det.composite_label} ({det.confidence:.2f})"
-            cv2.putText(
-                canvas, label_txt, (x1, max(y1 - 8, 15)),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2
-            )
-        return canvas
