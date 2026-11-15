@@ -55,10 +55,6 @@ class RataInONNXEngine:
     def preprocess_letterbox(
         img_bgr: np.ndarray, out_buffer: np.ndarray
     ) -> Tuple[float, Tuple[float, float]]:
-        """
-        Validasi gambar BGR uint8 [0-255], letterbox resize 640x640,
-        konversi BGR->RGB, HWC->BCHW, dan normalisasi float32 [0.0-1.0].
-        """
         assert img_bgr is not None and img_bgr.ndim == 3 and img_bgr.shape[2] == 3, (
             "Input wajib gambar 3 kanal warna (BGR)"
         )
@@ -83,9 +79,14 @@ class RataInONNXEngine:
         return scale, (pad_w, pad_h)
 
     def predict(
-        self, img_bgr: np.ndarray, conf_thresh: float = 0.35, iou_thresh: float = 0.50
+        self,
+        img_bgr: np.ndarray,
+        conf_thresh: float = 0.35,
+        iou_thresh: float = 0.45,
+        agnostic_nms: bool = True,
+        max_det: int = 30,
     ) -> Tuple[List[DamageDetectionItem], RoadPrioritySummary, float]:
-        """Eksekusi inferensi, Class-Agnostic NMS, clamping koordinat, dan skoring prioritas."""
+        """Eksekusi inferensi dengan dukungan toggle Agnostic NMS, clamping, dan skoring prioritas."""
         assert 0.05 <= conf_thresh <= 0.95, "conf_thresh harus di rentang [0.05, 0.95]"
         assert 0.05 <= iou_thresh <= 0.95, "iou_thresh harus di rentang [0.05, 0.95]"
 
@@ -120,17 +121,26 @@ class RataInONNXEngine:
             y1 = boxes_xywh[:, 1] - (boxes_xywh[:, 3] / 2.0)
             nms_boxes = np.column_stack((x1, y1, boxes_xywh[:, 2], boxes_xywh[:, 3])).tolist()
 
-            # Class-Agnostic NMS mencegah 1 kerusakan memiliki 2 kotak keparahan berbeda
-            indices = cv2.dnn.NMSBoxes(
-                bboxes=nms_boxes,
-                scores=max_scores.tolist(),
-                score_threshold=conf_thresh,
-                nms_threshold=iou_thresh,
-            )
+            if agnostic_nms:
+                indices = cv2.dnn.NMSBoxes(
+                    bboxes=nms_boxes,
+                    scores=max_scores.tolist(),
+                    score_threshold=conf_thresh,
+                    nms_threshold=iou_thresh,
+                )
+            else:
+                indices = cv2.dnn.NMSBoxesBatched(
+                    bboxes=nms_boxes,
+                    scores=max_scores.tolist(),
+                    class_ids=class_ids.tolist(),
+                    score_threshold=conf_thresh,
+                    nms_threshold=iou_thresh,
+                )
 
-            for idx in np.array(indices).flatten():
+            flat_indices = np.array(indices).flatten()[:max_det] if len(indices) > 0 else []
+
+            for idx in flat_indices:
                 bx, by, bw, bh = nms_boxes[idx]
-                # Transformasi kembali ke resolusi gambar asli + Clamping eksplisit
                 rx1 = float(np.clip((bx - pad_w) / scale, 0.0, float(orig_w)))
                 ry1 = float(np.clip((by - pad_h) / scale, 0.0, float(orig_h)))
                 rx2 = float(np.clip((bx + bw - pad_w) / scale, 0.0, float(orig_w)))
