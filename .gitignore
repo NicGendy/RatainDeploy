@@ -1,4 +1,13 @@
 .venv/
 __pycache__/
+*.py[cod]
 .pytest_cache/
+.env
+.env.*
 models/*.tflite
+*.pt
+Road-Damage-ReadyToTrain/
+RataIn_Final_Release/
+RataIn_Models_Comparison/
+RataIn_Tuning/
+Evaluation_Summary_All_Models/
